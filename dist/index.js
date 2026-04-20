@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 "use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -23,15 +24,14 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // src/index.ts
-var import_mcp = require("@modelcontextprotocol/sdk/server/mcp.js");
 var import_stdio = require("@modelcontextprotocol/sdk/server/stdio.js");
+
+// src/tools.ts
+var import_mcp = require("@modelcontextprotocol/sdk/server/mcp.js");
 var import_axios = __toESM(require("axios"));
 var import_zod = require("zod");
-var API_BASE = "http://localhost:3021/api/fmr";
-var api = import_axios.default.create({
-  baseURL: API_BASE,
-  timeout: 1e4
-});
+var API_BASE = process.env.FMR_API_BASE || "http://localhost:3021/api/fmr";
+var api = import_axios.default.create({ baseURL: API_BASE, timeout: 1e4 });
 async function apiGet(path, params) {
   const { data } = await api.get(path, { params });
   return data;
@@ -47,13 +47,15 @@ function formatBedrooms(bs) {
   ];
   return entries.filter(([, v]) => v != null).map(([label, v]) => `${label}: $${v}/mo`).join(" | ");
 }
-var server = new import_mcp.McpServer({
-  name: "fmr8-mcp-server",
-  version: "1.0.0"
-});
-server.registerTool(
-  "fmr_lookup_zip",
-  {
+function textResult(text) {
+  return { content: [{ type: "text", text }] };
+}
+function formatError(err) {
+  return err instanceof Error ? err.message : String(err);
+}
+function createMcpServer(version) {
+  const server = new import_mcp.McpServer({ name: "fmr8-mcp-server", version });
+  server.registerTool("fmr_lookup_zip", {
     title: "FMR Lookup by ZIP Code",
     description: `Look up Section 8 Fair Market Rent (FMR) values for a given ZIP code. Returns monthly rent limits for Studio, 1BR, 2BR, 3BR, and 4BR units. Optionally filter by fiscal year (e.g., 2025 or 2026). If no year is specified, returns all available years sorted newest first.
 
@@ -66,33 +68,27 @@ Use this tool when someone asks:
       year: import_zod.z.number().int().min(2e3).max(2030).optional().describe("Optional fiscal year, e.g. 2025 or 2026")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ zip_code, year }) => {
+  }, async ({ zip_code, year }) => {
     try {
       const data = await apiGet(`/lookup/${zip_code}`, year ? { year } : void 0);
       if (!data.success || !data.results?.length) {
-        return { content: [{ type: "text", text: `No FMR data found for ZIP code ${zip_code}${year ? ` in year ${year}` : ""}. Try a nearby ZIP or check if the ZIP code is valid.` }] };
+        return textResult(`No FMR data found for ZIP code ${zip_code}${year ? ` in year ${year}` : ""}. Try a nearby ZIP or check if the ZIP code is valid.`);
       }
-      const rows = data.results;
-      const first = rows[0];
+      const first = data.results[0];
       const location = [data.city, first.county, first.state].filter(Boolean).join(", ");
       let text = `**FMR Data for ZIP ${zip_code}** \u2014 ${location}
 
 `;
-      for (const row of rows) {
+      for (const row of data.results) {
         text += `**FY${row.year}**: ${formatBedrooms(row.bedroomSizes)}
 `;
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error looking up ZIP ${zip_code}: ${msg}` }] };
+      return textResult(`Error looking up ZIP ${zip_code}: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_search",
-  {
+  });
+  server.registerTool("fmr_search", {
     title: "Search FMR by State/County",
     description: `Search FMR records by state abbreviation and/or county name. Returns matching ZIP codes with their FMR values. Useful for browsing a region or finding the range of rent limits in an area.
 
@@ -107,12 +103,11 @@ Use this tool when someone asks:
       limit: import_zod.z.number().int().min(1).max(100).default(20).describe("Max results to return (1-100, default 20)")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ state, county, year, limit }) => {
+  }, async ({ state, county, year, limit }) => {
     try {
       const data = await apiGet("/search", { state, county, year, limit });
       if (!data.success || !data.results?.length) {
-        return { content: [{ type: "text", text: `No FMR records found for the given filters. Try adjusting state, county, or year.` }] };
+        return textResult("No FMR records found for the given filters. Try adjusting state, county, or year.");
       }
       let text = `**FMR Search Results** (${data.results.length} records)
 
@@ -121,45 +116,34 @@ Use this tool when someone asks:
         text += `ZIP **${row.zipCode}** \u2014 ${row.county}, ${row.state} (FY${row.year}): ${formatBedrooms(row.bedroomSizes)}
 `;
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error searching FMR records: ${msg}` }] };
+      return textResult(`Error searching FMR records: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_list_states",
-  {
+  });
+  server.registerTool("fmr_list_states", {
     title: "List All States with FMR Data",
-    description: `Returns a list of all US states that have FMR data in the database, along with basic aggregate stats (county count, ZIP count, average 2BR FMR).
+    description: `Returns a list of all US states that have FMR data in the database.
 
 Use this tool when someone asks:
 - "Which states have Section 8 data?"
 - "List all states with fair market rent info"`,
     inputSchema: import_zod.z.object({}).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async () => {
+  }, async () => {
     try {
       const data = await apiGet("/states");
       if (!data.success || !data.states?.length) {
-        return { content: [{ type: "text", text: "No state data available." }] };
+        return textResult("No state data available.");
       }
-      let text = `**States with FMR Data** (${data.states.length} states)
+      return textResult(`**States with FMR Data** (${data.states.length} states)
 
-`;
-      text += data.states.join(", ");
-      return { content: [{ type: "text", text: text.trim() }] };
+${data.states.join(", ")}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error listing states: ${msg}` }] };
+      return textResult(`Error listing states: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_get_state",
-  {
+  });
+  server.registerTool("fmr_get_state", {
     title: "Get State FMR Overview",
     description: `Get detailed FMR data for a US state, including top cities/metro areas and county list. Useful for understanding rent limits across an entire state.
 
@@ -171,19 +155,18 @@ Use this tool when someone asks:
       year: import_zod.z.number().int().min(2e3).max(2030).optional().describe("Fiscal year filter")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ state, year }) => {
+  }, async ({ state, year }) => {
     try {
       const data = await apiGet(`/state/${state}`, year ? { year } : void 0);
       if (!data.success) {
-        return { content: [{ type: "text", text: `No data found for state ${state}. Use the 2-letter abbreviation (e.g., "CA", "NY").` }] };
+        return textResult(`No data found for state ${state}. Use the 2-letter abbreviation (e.g., "CA", "NY").`);
       }
       let text = `**FMR Overview: ${state}**
 
 `;
       if (data.aggregate) {
         const a = data.aggregate;
-        text += `**Summary**: ${a.zipCount} ZIP codes | ${a.countyCount} counties | Avg 2BR: $${a.avgFmr.br2}/mo | Range: $${a.fmrRange.min}\u2013$${a.fmrRange.max}/mo
+        text += `**Summary**: ${a.zipCount} ZIP codes | ${a.countyCount} counties | Avg 2BR: $${a.avgFmr.br2}/mo | Range: $${a.fmrRange.min}--$${a.fmrRange.max}/mo
 
 `;
       }
@@ -191,19 +174,17 @@ Use this tool when someone asks:
         text += `**Counties** (${data.counties.length}):
 `;
         text += data.counties.slice(0, 20).map((c) => `- ${c.county}: ${c.zipCount} ZIPs, avg 2BR $${Math.round(c.avgFmr.br2)}/mo`).join("\n");
-        if (data.counties.length > 20) text += `
+        if (data.counties.length > 20) {
+          text += `
 _...and ${data.counties.length - 20} more counties_`;
+        }
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error fetching state data for ${state}: ${msg}` }] };
+      return textResult(`Error fetching state data for ${state}: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_get_county",
-  {
+  });
+  server.registerTool("fmr_get_county", {
     title: "Get County FMR Data",
     description: `Get all ZIP codes and FMR values for a specific county and state. Shows the distribution of rent limits across the county.
 
@@ -216,31 +197,25 @@ Use this tool when someone asks:
       year: import_zod.z.number().int().min(2e3).max(2030).optional().describe("Fiscal year filter")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ county, state, year }) => {
+  }, async ({ county, state, year }) => {
     try {
       const data = await apiGet("/search", { state, county, year, limit: 100 });
       if (!data.success || !data.results?.length) {
-        return { content: [{ type: "text", text: `No FMR data found for ${county} County, ${state}.` }] };
+        return textResult(`No FMR data found for ${county} County, ${state}.`);
       }
-      const rows = data.results;
-      let text = `**FMR Data: ${county} County, ${state}** (${rows.length} ZIP codes)
+      let text = `**FMR Data: ${county} County, ${state}** (${data.results.length} ZIP codes)
 
 `;
-      for (const row of rows) {
+      for (const row of data.results) {
         text += `ZIP **${row.zipCode}** (FY${row.year}): ${formatBedrooms(row.bedroomSizes)}
 `;
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error fetching county data: ${msg}` }] };
+      return textResult(`Error fetching county data: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_get_city",
-  {
+  });
+  server.registerTool("fmr_get_city", {
     title: "Get City FMR Data",
     description: `Get FMR values for a specific city. Returns the city's ZIP codes and their Section 8 rent limits.
 
@@ -253,12 +228,11 @@ Use this tool when someone asks:
       year: import_zod.z.number().int().min(2e3).max(2030).optional().describe("Fiscal year filter")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ city, state, year }) => {
+  }, async ({ city, state, year }) => {
     try {
       const data = await apiGet(`/city/${encodeURIComponent(city)}/${state}`, year ? { year } : void 0);
       if (!data.success || !data.zipCodes?.length) {
-        return { content: [{ type: "text", text: `No FMR data found for ${city}, ${state}. Try searching by ZIP code or county instead.` }] };
+        return textResult(`No FMR data found for ${city}, ${state}. Try searching by ZIP code or county instead.`);
       }
       const ci = data.cityInfo;
       let text = `**FMR Data: ${ci?.city || city}, ${ci?.stateAbbr || state}** (${ci?.county ? ci.county + " County, " : ""}${data.zipCodes.length} ZIP codes)
@@ -272,16 +246,12 @@ Use this tool when someone asks:
       } else {
         text += `ZIP codes: ${data.zipCodes.join(", ")}`;
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error fetching city data for ${city}, ${state}: ${msg}` }] };
+      return textResult(`Error fetching city data for ${city}, ${state}: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_autocomplete",
-  {
+  });
+  server.registerTool("fmr_autocomplete", {
     title: "Autocomplete ZIP or City/County",
     description: `Get autocomplete suggestions for ZIP codes, city names, or county names. Useful for finding the right identifiers before doing a full lookup.
 
@@ -293,27 +263,22 @@ Use this tool when:
       type: import_zod.z.enum(["zip", "city", "county"]).optional().describe('Type of autocomplete: "zip", "city", or "county". Omit to search all types.')
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ query, type }) => {
+  }, async ({ query, type }) => {
     try {
       const data = await apiGet("/autocomplete", { q: query, type });
       if (!data.success || !data.results?.length) {
-        return { content: [{ type: "text", text: `No suggestions found for "${query}". Try a different spelling or more characters.` }] };
+        return textResult(`No suggestions found for "${query}". Try a different spelling or more characters.`);
       }
       let text = `**Autocomplete results for "${query}"** (${data.results.length} suggestions):
 
 `;
       text += data.results.map((s) => `- ${s.label} (${s.type})`).join("\n");
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error in autocomplete for "${query}": ${msg}` }] };
+      return textResult(`Error in autocomplete for "${query}": ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_historical_trends",
-  {
+  });
+  server.registerTool("fmr_historical_trends", {
     title: "Get Historical FMR Trends for ZIP",
     description: `Get year-over-year FMR history for a ZIP code, showing how rent limits have changed over time. Useful for understanding rent growth trends.
 
@@ -325,12 +290,11 @@ Use this tool when someone asks:
       zip_code: import_zod.z.string().min(5).max(5).regex(/^\d{5}$/).describe("5-digit ZIP code")
     }).strict(),
     annotations: { readOnlyHint: true, openWorldHint: true }
-  },
-  async ({ zip_code }) => {
+  }, async ({ zip_code }) => {
     try {
       const data = await apiGet(`/lookup/${zip_code}`);
       if (!data.success || !data.results?.length) {
-        return { content: [{ type: "text", text: `No historical FMR data found for ZIP ${zip_code}.` }] };
+        return textResult(`No historical FMR data found for ZIP ${zip_code}.`);
       }
       const rows = data.results.sort((a, b) => a.year - b.year);
       const first = rows[0];
@@ -352,19 +316,15 @@ Use this tool when someone asks:
           const change = newest.twoBedroom - oldest.twoBedroom;
           const pct = (change / oldest.twoBedroom * 100).toFixed(1);
           text += `
-2BR change FY${rows[0].year}\u2192FY${rows[rows.length - 1].year}: ${change >= 0 ? "+" : ""}$${change}/mo (${change >= 0 ? "+" : ""}${pct}%)`;
+2BR change FY${rows[0].year}-->FY${rows[rows.length - 1].year}: ${change >= 0 ? "+" : ""}$${change}/mo (${change >= 0 ? "+" : ""}${pct}%)`;
         }
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error fetching trends for ZIP ${zip_code}: ${msg}` }] };
+      return textResult(`Error fetching trends for ZIP ${zip_code}: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_list_glossary",
-  {
+  });
+  server.registerTool("fmr_list_glossary", {
     title: "List Section 8 / HUD Glossary Terms",
     description: `List all Section 8 and HUD glossary terms available in the knowledge base, grouped by category. Use this to discover what terms you can look up in detail.
 
@@ -373,12 +333,11 @@ Use this tool when someone asks:
 - "Give me a list of HUD terminology"`,
     inputSchema: import_zod.z.object({}).strict(),
     annotations: { readOnlyHint: true }
-  },
-  async () => {
+  }, async () => {
     try {
       const data = await apiGet("/glossary");
       if (!data.success || !data.terms?.length) {
-        return { content: [{ type: "text", text: "No glossary terms available." }] };
+        return textResult("No glossary terms available.");
       }
       const byCategory = {};
       for (const t of data.terms) {
@@ -394,17 +353,13 @@ Use this tool when someone asks:
         text += terms.map((t) => `- **${t.term}** (slug: \`${t.slug}\`): ${t.shortDefinition}`).join("\n");
         text += "\n\n";
       }
-      text += `_Use \`fmr_get_glossary_term\` with a slug to get the full definition._`;
-      return { content: [{ type: "text", text: text.trim() }] };
+      text += "_Use `fmr_get_glossary_term` with a slug to get the full definition._";
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error listing glossary: ${msg}` }] };
+      return textResult(`Error listing glossary: ${formatError(err)}`);
     }
-  }
-);
-server.registerTool(
-  "fmr_get_glossary_term",
-  {
+  });
+  server.registerTool("fmr_get_glossary_term", {
     title: "Get Glossary Term Definition",
     description: `Get the full definition, FAQs, and related terms for a Section 8 / HUD glossary term.
 
@@ -416,15 +371,14 @@ Use this tool when someone asks:
 
 Available term slugs include: fair-market-rent, section-8, housing-choice-voucher, hud, safmr, payment-standard, utility-allowance, housing-authority, rent-reasonableness, housing-assistance-payment, income-limits, tenant-based-rental-assistance, project-based-voucher, voucher-portability, total-tenant-payment, housing-quality-standards, waiting-list, area-median-income, annual-adjustment-factor, landlord-section-8`,
     inputSchema: import_zod.z.object({
-      slug: import_zod.z.string().min(2).describe('Term slug, e.g. "fair-market-rent", "section-8", "safmr"')
+      slug: import_zod.z.string().min(2).regex(/^[a-z0-9-]+$/, "Slug must contain only lowercase letters, numbers, and hyphens").describe('Term slug, e.g. "fair-market-rent", "section-8", "safmr"')
     }).strict(),
     annotations: { readOnlyHint: true }
-  },
-  async ({ slug }) => {
+  }, async ({ slug }) => {
     try {
       const data = await apiGet(`/glossary/${slug}`);
       if (!data.success || !data.term) {
-        return { content: [{ type: "text", text: `Term "${slug}" not found. Use \`fmr_list_glossary\` to see available terms.` }] };
+        return textResult(`Term "${slug}" not found. Use \`fmr_list_glossary\` to see available terms.`);
       }
       const t = data.term;
       const plainDef = t.fullDefinition.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -436,9 +390,7 @@ _Category: ${t.category}_
 
 `;
       if (t.faqItems?.length) {
-        text += `**Frequently Asked Questions:**
-
-`;
+        text += "**Frequently Asked Questions:**\n\n";
         for (const faq of t.faqItems) {
           text += `**Q: ${faq.question}**
 A: ${faq.answer}
@@ -449,14 +401,17 @@ A: ${faq.answer}
       if (t.relatedTerms?.length) {
         text += `**Related Terms:** ${t.relatedTerms.join(", ")}`;
       }
-      return { content: [{ type: "text", text: text.trim() }] };
+      return textResult(text.trim());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: "text", text: `Error fetching glossary term "${slug}": ${msg}` }] };
+      return textResult(`Error fetching glossary term "${slug}": ${formatError(err)}`);
     }
-  }
-);
+  });
+  return server;
+}
+
+// src/index.ts
 async function main() {
+  const server = createMcpServer("1.0.0");
   const transport = new import_stdio.StdioServerTransport();
   await server.connect(transport);
   process.stderr.write("FMR8 MCP Server running on stdio\n");
