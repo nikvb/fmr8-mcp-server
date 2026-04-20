@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.nikvb/fmr8",
+  "description": "Section 8 Fair Market Rent (FMR) lookups by ZIP, state/county browsing, trends, HUD glossary",
+  "repository": {
+    "url": "https://github.com/nikvb/fmr8-mcp-server",
+    "source": "github"
+  },
+  "version": "1.0.2",
+  "websiteUrl": "https://fmr8.com",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "fmr8-mcp-server",
+      "version": "1.0.2",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://fmr8.com/mcp"
+    }
+  ]
+}
