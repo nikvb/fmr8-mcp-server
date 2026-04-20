@@ -1,16 +1,20 @@
 {
   "name": "fmr8-mcp-server",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "mcpName": "io.github.nikvb/fmr8",
   "description": "MCP server for Section 8 Fair Market Rent (FMR) lookups — ZIP code search, state/county browsing, historical trends, and HUD glossary",
   "main": "dist/index.js",
   "bin": {
-    "fmr8-mcp-server": "dist/index.js"
+    "fmr8-mcp": "dist/index.js"
   },
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --target=node20 --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:axios --external:zod",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node20 --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:axios --external:zod && esbuild src/http-server.ts --bundle --platform=node --target=node20 --outfile=dist/http-server.js --external:@modelcontextprotocol/sdk --external:axios --external:zod",
+    "build:stdio": "esbuild src/index.ts --bundle --platform=node --target=node20 --outfile=dist/index.js --external:@modelcontextprotocol/sdk --external:axios --external:zod",
+    "build:http": "esbuild src/http-server.ts --bundle --platform=node --target=node20 --outfile=dist/http-server.js --external:@modelcontextprotocol/sdk --external:axios --external:zod",
     "start": "node dist/index.js",
+    "start:http": "node dist/http-server.js",
     "dev": "ts-node src/index.ts",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build:stdio"
   },
   "keywords": [
     "mcp",

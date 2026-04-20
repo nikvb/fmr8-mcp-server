@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import axios from 'axios';
@@ -16,12 +15,26 @@ async function apiGet<T>(path: string, params?: Record<string, string | number |
   return data;
 }
 
-function formatBedrooms(record: Record<string, number | undefined>): string {
-  const labels = ['Studio', '1BR', '2BR', '3BR', '4BR'];
-  const keys = ['br0', 'br1', 'br2', 'br3', 'br4'];
-  return keys
-    .map((k, i) => record[k] != null ? `${labels[i]}: $${record[k]}/mo` : null)
-    .filter(Boolean)
+interface BedroomSizes {
+  studio?: number;
+  oneBedroom?: number;
+  twoBedroom?: number;
+  threeBedroom?: number;
+  fourBedroom?: number;
+}
+
+function formatBedrooms(bs: BedroomSizes | undefined): string {
+  if (!bs) return 'No bedroom data';
+  const entries: [string, number | undefined][] = [
+    ['Studio', bs.studio],
+    ['1BR', bs.oneBedroom],
+    ['2BR', bs.twoBedroom],
+    ['3BR', bs.threeBedroom],
+    ['4BR', bs.fourBedroom],
+  ];
+  return entries
+    .filter(([, v]) => v != null)
+    .map(([label, v]) => `${label}: $${v}/mo`)
     .join(' | ');
 }
 
@@ -51,27 +64,31 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        data: Array<{
-          zip_code: string;
+        zipCode: string;
+        city?: string;
+        year?: number;
+        results: Array<{
+          zipCode: string;
           county: string;
           state: string;
-          metro_area?: string;
+          metropolitanArea?: string;
           year: number;
-          br0?: number; br1?: number; br2?: number; br3?: number; br4?: number;
+          bedroomSizes: BedroomSizes;
         }>;
+        count: number;
       }>(`/lookup/${zip_code}`, year ? { year } : undefined);
 
-      if (!data.success || !data.data?.length) {
+      if (!data.success || !data.results?.length) {
         return { content: [{ type: 'text', text: `No FMR data found for ZIP code ${zip_code}${year ? ` in year ${year}` : ''}. Try a nearby ZIP or check if the ZIP code is valid.` }] };
       }
 
-      const rows = data.data;
+      const rows = data.results;
       const first = rows[0];
-      const location = [first.county, first.state, first.metro_area].filter(Boolean).join(', ');
+      const location = [data.city, first.county, first.state].filter(Boolean).join(', ');
 
       let text = `**FMR Data for ZIP ${zip_code}** — ${location}\n\n`;
       for (const row of rows) {
-        text += `**FY${row.year}**: ${formatBedrooms(row as Record<string, number | undefined>)}\n`;
+        text += `**FY${row.year}**: ${formatBedrooms(row.bedroomSizes)}\n`;
       }
 
       return { content: [{ type: 'text', text: text.trim() }] };
@@ -105,26 +122,24 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        data: Array<{
-          zip_code: string;
+        results: Array<{
+          zipCode: string;
           county: string;
           state: string;
           year: number;
-          br0?: number; br1?: number; br2?: number; br3?: number; br4?: number;
+          bedroomSizes: BedroomSizes;
         }>;
-        total: number;
+        count: number;
+        limit: number;
       }>('/search', { state, county, year, limit });
 
-      if (!data.success || !data.data?.length) {
+      if (!data.success || !data.results?.length) {
         return { content: [{ type: 'text', text: `No FMR records found for the given filters. Try adjusting state, county, or year.` }] };
       }
 
-      let text = `**FMR Search Results** (${data.data.length} of ${data.total} records)\n\n`;
-      for (const row of data.data) {
-        text += `ZIP **${row.zip_code}** — ${row.county}, ${row.state} (FY${row.year}): ${formatBedrooms(row as Record<string, number | undefined>)}\n`;
-      }
-      if (data.total > data.data.length) {
-        text += `\n_Showing first ${data.data.length} of ${data.total} results. Use a higher limit or narrow your filters._`;
+      let text = `**FMR Search Results** (${data.results.length} records)\n\n`;
+      for (const row of data.results) {
+        text += `ZIP **${row.zipCode}** — ${row.county}, ${row.state} (FY${row.year}): ${formatBedrooms(row.bedroomSizes)}\n`;
       }
 
       return { content: [{ type: 'text', text: text.trim() }] };
@@ -152,12 +167,7 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        states: Array<{
-          state: string;
-          county_count?: number;
-          zip_count?: number;
-          avg_2br?: number;
-        }>;
+        states: string[];
       }>('/states');
 
       if (!data.success || !data.states?.length) {
@@ -165,12 +175,7 @@ Use this tool when someone asks:
       }
 
       let text = `**States with FMR Data** (${data.states.length} states)\n\n`;
-      text += data.states.map(s => {
-        let line = `**${s.state}**`;
-        if (s.zip_count) line += ` — ${s.zip_count} ZIPs`;
-        if (s.avg_2br) line += ` — avg 2BR: $${Math.round(s.avg_2br)}/mo`;
-        return line;
-      }).join('\n');
+      text += data.states.join(', ');
 
       return { content: [{ type: 'text', text: text.trim() }] };
     } catch (err) {
@@ -201,33 +206,36 @@ Use this tool when someone asks:
       const data = await apiGet<{
         success: boolean;
         state: string;
-        year?: number;
-        counties?: Array<{ county: string; zip_count: number; avg_2br: number }>;
-        topCities?: Array<{ city: string; zip_code: string; br2: number }>;
-        stats?: { total_zips: number; avg_2br: number; min_2br: number; max_2br: number };
+        aggregate?: {
+          zipCount: number;
+          countyCount: number;
+          avgFmr: { studio: number; br1: number; br2: number; br3: number; br4: number };
+          fmrRange: { min: number; max: number };
+        };
+        counties?: Array<{
+          county: string;
+          zipCount: number;
+          cityCount: number;
+          avgFmr: { br2: number };
+          fmrRange: { min: number; max: number };
+        }>;
       }>(`/state/${state}`, year ? { year } : undefined);
 
       if (!data.success) {
         return { content: [{ type: 'text', text: `No data found for state ${state}. Use the 2-letter abbreviation (e.g., "CA", "NY").` }] };
       }
 
-      let text = `**FMR Overview: ${state}**${data.year ? ` (FY${data.year})` : ''}\n\n`;
+      let text = `**FMR Overview: ${state}**\n\n`;
 
-      if (data.stats) {
-        const s = data.stats;
-        text += `**Summary**: ${s.total_zips} ZIP codes | Avg 2BR: $${Math.round(s.avg_2br)}/mo | Range: $${s.min_2br}–$${s.max_2br}/mo\n\n`;
+      if (data.aggregate) {
+        const a = data.aggregate;
+        text += `**Summary**: ${a.zipCount} ZIP codes | ${a.countyCount} counties | Avg 2BR: $${a.avgFmr.br2}/mo | Range: $${a.fmrRange.min}–$${a.fmrRange.max}/mo\n\n`;
       }
 
       if (data.counties?.length) {
         text += `**Counties** (${data.counties.length}):\n`;
-        text += data.counties.slice(0, 20).map(c => `- ${c.county}: ${c.zip_count} ZIPs, avg 2BR $${Math.round(c.avg_2br)}/mo`).join('\n');
+        text += data.counties.slice(0, 20).map(c => `- ${c.county}: ${c.zipCount} ZIPs, avg 2BR $${Math.round(c.avgFmr.br2)}/mo`).join('\n');
         if (data.counties.length > 20) text += `\n_...and ${data.counties.length - 20} more counties_`;
-        text += '\n\n';
-      }
-
-      if (data.topCities?.length) {
-        text += `**Top Cities by 2BR FMR**:\n`;
-        text += data.topCities.slice(0, 10).map(c => `- ${c.city} (${c.zip_code}): $${c.br2}/mo`).join('\n');
       }
 
       return { content: [{ type: 'text', text: text.trim() }] };
@@ -259,24 +267,24 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        data?: Array<{
-          zip_code: string;
+        results?: Array<{
+          zipCode: string;
           county: string;
           state: string;
           year: number;
-          br0?: number; br1?: number; br2?: number; br3?: number; br4?: number;
+          bedroomSizes: BedroomSizes;
         }>;
-        total?: number;
+        count?: number;
       }>('/search', { state, county, year, limit: 100 });
 
-      if (!data.success || !data.data?.length) {
+      if (!data.success || !data.results?.length) {
         return { content: [{ type: 'text', text: `No FMR data found for ${county} County, ${state}.` }] };
       }
 
-      const rows = data.data;
+      const rows = data.results;
       let text = `**FMR Data: ${county} County, ${state}** (${rows.length} ZIP codes)\n\n`;
       for (const row of rows) {
-        text += `ZIP **${row.zip_code}** (FY${row.year}): ${formatBedrooms(row as Record<string, number | undefined>)}\n`;
+        text += `ZIP **${row.zipCode}** (FY${row.year}): ${formatBedrooms(row.bedroomSizes)}\n`;
       }
 
       return { content: [{ type: 'text', text: text.trim() }] };
@@ -308,22 +316,27 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        city?: string;
-        state?: string;
-        year?: number;
-        data?: Array<{
-          zip_code: string;
-          br0?: number; br1?: number; br2?: number; br3?: number; br4?: number;
+        cityInfo?: { city: string; county: string; state: string; stateAbbr: string };
+        zipCodes?: string[];
+        fmrData?: Array<{
+          zipCode: string;
+          year: number;
+          bedroomSizes: BedroomSizes;
         }>;
       }>(`/city/${encodeURIComponent(city)}/${state}`, year ? { year } : undefined);
 
-      if (!data.success || !data.data?.length) {
+      if (!data.success || !data.zipCodes?.length) {
         return { content: [{ type: 'text', text: `No FMR data found for ${city}, ${state}. Try searching by ZIP code or county instead.` }] };
       }
 
-      let text = `**FMR Data: ${city}, ${state}**${data.year ? ` (FY${data.year})` : ''}\n\n`;
-      for (const row of data.data) {
-        text += `ZIP **${row.zip_code}**: ${formatBedrooms(row as Record<string, number | undefined>)}\n`;
+      const ci = data.cityInfo;
+      let text = `**FMR Data: ${ci?.city || city}, ${ci?.stateAbbr || state}** (${ci?.county ? ci.county + ' County, ' : ''}${data.zipCodes.length} ZIP codes)\n\n`;
+      if (data.fmrData?.length) {
+        for (const row of data.fmrData) {
+          text += `ZIP **${row.zipCode}** (FY${row.year}): ${formatBedrooms(row.bedroomSizes)}\n`;
+        }
+      } else {
+        text += `ZIP codes: ${data.zipCodes.join(', ')}`;
       }
 
       return { content: [{ type: 'text', text: text.trim() }] };
@@ -354,20 +367,23 @@ Use this tool when:
     try {
       const data = await apiGet<{
         success: boolean;
-        suggestions: Array<{
-          value: string;
-          label: string;
-          type?: string;
+        results: Array<{
+          type: string;
+          zipCode?: string;
+          city?: string;
+          county?: string;
           state?: string;
+          stateAbbr?: string;
+          label: string;
         }>;
       }>('/autocomplete', { q: query, type });
 
-      if (!data.success || !data.suggestions?.length) {
+      if (!data.success || !data.results?.length) {
         return { content: [{ type: 'text', text: `No suggestions found for "${query}". Try a different spelling or more characters.` }] };
       }
 
-      let text = `**Autocomplete results for "${query}"** (${data.suggestions.length} suggestions):\n\n`;
-      text += data.suggestions.map(s => `- **${s.value}** — ${s.label}${s.state ? `, ${s.state}` : ''}${s.type ? ` (${s.type})` : ''}`).join('\n');
+      let text = `**Autocomplete results for "${query}"** (${data.results.length} suggestions):\n\n`;
+      text += data.results.map(s => `- ${s.label} (${s.type})`).join('\n');
 
       return { content: [{ type: 'text', text: text.trim() }] };
     } catch (err) {
@@ -397,38 +413,40 @@ Use this tool when someone asks:
     try {
       const data = await apiGet<{
         success: boolean;
-        data: Array<{
-          zip_code: string;
+        zipCode: string;
+        city?: string;
+        results: Array<{
+          zipCode: string;
           county: string;
           state: string;
           year: number;
-          br0?: number; br1?: number; br2?: number; br3?: number; br4?: number;
+          bedroomSizes: BedroomSizes;
         }>;
       }>(`/lookup/${zip_code}`);
 
-      if (!data.success || !data.data?.length) {
+      if (!data.success || !data.results?.length) {
         return { content: [{ type: 'text', text: `No historical FMR data found for ZIP ${zip_code}.` }] };
       }
 
-      const rows = data.data.sort((a, b) => a.year - b.year);
+      const rows = data.results.sort((a, b) => a.year - b.year);
       const first = rows[0];
-      const location = [first.county, first.state].filter(Boolean).join(', ');
+      const location = [data.city, first.county, first.state].filter(Boolean).join(', ');
 
       let text = `**Historical FMR Trends: ZIP ${zip_code}** — ${location}\n\n`;
       text += '| Year | Studio | 1BR | 2BR | 3BR | 4BR |\n';
       text += '|------|--------|-----|-----|-----|-----|\n';
       for (const row of rows) {
-        const r = row as Record<string, number | undefined>;
-        text += `| FY${row.year} | ${r.br0 ? '$' + r.br0 : '-'} | ${r.br1 ? '$' + r.br1 : '-'} | ${r.br2 ? '$' + r.br2 : '-'} | ${r.br3 ? '$' + r.br3 : '-'} | ${r.br4 ? '$' + r.br4 : '-'} |\n`;
+        const bs = row.bedroomSizes;
+        text += `| FY${row.year} | ${bs.studio ? '$' + bs.studio : '-'} | ${bs.oneBedroom ? '$' + bs.oneBedroom : '-'} | ${bs.twoBedroom ? '$' + bs.twoBedroom : '-'} | ${bs.threeBedroom ? '$' + bs.threeBedroom : '-'} | ${bs.fourBedroom ? '$' + bs.fourBedroom : '-'} |\n`;
       }
 
-      if (rows.length >= 2 && rows[0].br2 && rows[rows.length - 1].br2) {
-        const oldest = rows[0];
-        const newest = rows[rows.length - 1];
-        if (oldest.br2 && newest.br2) {
-          const change = newest.br2 - oldest.br2;
-          const pct = ((change / oldest.br2) * 100).toFixed(1);
-          text += `\n2BR change FY${oldest.year}→FY${newest.year}: ${change >= 0 ? '+' : ''}$${change}/mo (${change >= 0 ? '+' : ''}${pct}%)`;
+      if (rows.length >= 2) {
+        const oldest = rows[0].bedroomSizes;
+        const newest = rows[rows.length - 1].bedroomSizes;
+        if (oldest.twoBedroom && newest.twoBedroom) {
+          const change = newest.twoBedroom - oldest.twoBedroom;
+          const pct = ((change / oldest.twoBedroom) * 100).toFixed(1);
+          text += `\n2BR change FY${rows[0].year}→FY${rows[rows.length - 1].year}: ${change >= 0 ? '+' : ''}$${change}/mo (${change >= 0 ? '+' : ''}${pct}%)`;
         }
       }
 
