@@ -1,27 +1,43 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.nikvb/fmr8",
-  "description": "Section 8 Fair Market Rent (FMR) lookups by ZIP, state/county browsing, trends, HUD glossary",
+  "description": "Section 8 FMR by ZIP, plus Pro property search, sold comps, rent comps and ARV/BRRRR checks",
   "repository": {
     "url": "https://github.com/nikvb/fmr8-mcp-server",
     "source": "github"
   },
-  "version": "1.0.2",
+  "version": "1.1.0",
   "websiteUrl": "https://fmr8.com",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "fmr8-mcp-server",
-      "version": "1.0.2",
+      "version": "1.1.0",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "FMR8_API_KEY",
+          "description": "fmr8 Pro API key from fmr8.com/account (optional; free tools work without it)",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
     }
   ],
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://fmr8.com/mcp"
+      "url": "https://fmr8.com/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <fmr8 API key> (optional; Pro tools need it)",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
     }
   ]
 }

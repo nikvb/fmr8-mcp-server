@@ -1,8 +1,8 @@
 {
   "name": "fmr8-mcp-server",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "mcpName": "io.github.nikvb/fmr8",
-  "description": "MCP server for Section 8 Fair Market Rent (FMR) lookups — ZIP code search, state/county browsing, historical trends, and HUD glossary",
+  "description": "MCP server for fmr8.com: Section 8 Fair Market Rents by ZIP, plus Pro property search, sold comps, rent comps and ARV/BRRRR deal evaluation",
   "main": "dist/index.js",
   "bin": {
     "fmr8-mcp": "dist/index.js"
@@ -26,7 +26,11 @@
     "housing",
     "rental-assistance",
     "claude",
-    "llm-tools"
+    "llm-tools",
+    "real-estate",
+    "brrrr",
+    "arv",
+    "property-data"
   ],
   "author": "fmr8.com",
   "license": "MIT",
@@ -43,7 +47,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.27.1",
     "axios": "^1.6.0",
     "zod": "^3.22.4"
   },
